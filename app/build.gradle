@@ -1,0 +1,54 @@
+plugins { id 'com.android.application' }
+
+// GitHub Actions pasa el número de ejecución: así cada APK nuevo se instala encima del anterior.
+def build = (System.getenv('GITHUB_RUN_NUMBER') ?: '1').toInteger()
+
+android {
+    namespace 'io.github.nitastudio.android'
+    compileSdk 34
+    ndkVersion '27.2.12479018'
+
+    defaultConfig {
+        applicationId 'io.github.nitastudio.android'
+        minSdk 24            // Android 7.0
+        targetSdk 34
+        versionCode 100 + build
+        versionName "1.0.${build}"
+        externalNativeBuild { cmake { abiFilters 'arm64-v8a', 'armeabi-v7a', 'x86_64'; arguments '-DANDROID_STL=c++_static', '-DANDROID_SUPPORT_FLEXIBLE_PAGE_SIZES=ON' } }
+    }
+    externalNativeBuild { cmake { path 'src/main/cpp/CMakeLists.txt'; version '3.22.1' } }
+
+    signingConfigs {
+        // Si creas los secretos del README se usa tu firma; si no, la clave incluida en el repositorio.
+        app {
+            def own = System.getenv('KEYSTORE_FILE')
+            storeFile file(own ?: 'nitastudio.keystore')
+            storePassword own ? System.getenv('KEYSTORE_PASSWORD') : 'nitastudio'
+            keyAlias own ? System.getenv('KEY_ALIAS') : 'nitastudio'
+            keyPassword own ? System.getenv('KEY_PASSWORD') : 'nitastudio'
+        }
+    }
+    sourceSets { main { jniLibs.srcDirs = [layout.buildDirectory.dir('ffmpeg').get().asFile] } }
+    buildTypes {
+        release { minifyEnabled false; signingConfig signingConfigs.app }
+        debug { signingConfig signingConfigs.app }
+    }
+    compileOptions { sourceCompatibility JavaVersion.VERSION_1_8; targetCompatibility JavaVersion.VERSION_1_8 }
+
+    packaging {
+        // ffmpeg es un programa, no una biblioteca: Android tiene que extraerlo para poder ejecutarlo.
+        jniLibs { useLegacyPackaging = true; keepDebugSymbols.add('**/libffmpeg.so') }
+    }
+    lint { checkReleaseBuilds false; abortOnError false }
+
+    // Un APK por tipo de teléfono y otro que sirve para todos.
+    splits { abi { enable true; reset(); include 'arm64-v8a', 'armeabi-v7a', 'x86_64'; universalApk true } }
+}
+
+// ffmpeg viene comprimido (GitHub no admite archivos de más de 25 MB desde la web); aquí se descomprime.
+def abis = ['arm64-v8a', 'armeabi-v7a', 'x86_64']
+def unpackFfmpeg = tasks.register('unpackFfmpeg', Copy) {
+    abis.each { abi -> from(zipTree(file("ffmpeg/${abi}.zip"))) { into abi } }
+    into layout.buildDirectory.dir('ffmpeg')
+}
+tasks.named('preBuild') { dependsOn unpackFfmpeg }
